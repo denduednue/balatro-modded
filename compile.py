@@ -5,7 +5,7 @@ from urllib.parse import quote, unquote
 BASE = Path(__file__).resolve().parent
 SITE = BASE / "downloaded_files"
 API = BASE / "api_cache"
-OUT = BASE / "balatro_offline.html"
+OUT = BASE / "Single-File.html"
 MANAGER = "/games/balatromodded/main/index.html"
 SKIP_SUFFIX = (".py", ".pyc", ".pem")
 
@@ -162,6 +162,9 @@ function processHtml(path, isTop) {
   doc.querySelectorAll("[src]:not(script):not(iframe)").forEach(el => {
     const r = filePath(el.getAttribute("src"), baseUrl); if (r) el.setAttribute("src", asset(r));
   });
+  doc.querySelectorAll("[style]").forEach(el => {
+    el.setAttribute("style", rewriteCss(el.getAttribute("style"), path));
+  });
   const b = doc.createElement("base"); b.href = baseUrl; doc.head.prepend(b);
   if (!isTop) {
     const pre = doc.createElement("script");
@@ -180,7 +183,10 @@ function install(win) {
   const rf = win.fetch.bind(win);
   win.fetch = function (i, init) {
     const u = (i && i.url) ? i.url : String(i), h = lookup(u, bh());
-    if (!h) return rf(i, init);
+    if (!h) {
+      if (/^(blob:|data:)/i.test(u)) return rf(i, init);
+      return Promise.reject(new TypeError("Offline resource unavailable: " + u));
+    }
     return Promise.resolve(new win.Response(h.status === 204 ? null : dec(h.b64), { status: h.status, headers: { "Content-Type": h.mime } }));
   };
 
@@ -214,6 +220,17 @@ function install(win) {
   };
 
   const osa = win.Element.prototype.setAttribute;
+  const cssProto = win.CSSStyleDeclaration.prototype, setProp = cssProto.setProperty;
+  cssProto.setProperty = function (name, value, priority) {
+    if (typeof value === "string") value = rewriteCss(value, decPath(new URL(bh())));
+    return setProp.call(this, name, value, priority);
+  };
+  const cssText = Object.getOwnPropertyDescriptor(cssProto, "cssText");
+  if (cssText && cssText.set) Object.defineProperty(cssProto, "cssText", {
+    configurable: cssText.configurable, enumerable: cssText.enumerable,
+    get() { return cssText.get.call(this); },
+    set(value) { cssText.set.call(this, rewriteCss(value, decPath(new URL(bh())))); }
+  });
   function setSrc(el, v) {
     const r = typeof v === "string" ? filePath(v, bh()) : null; if (!r) return false;
     const tag = el.tagName;
@@ -223,6 +240,8 @@ function install(win) {
   }
   win.Element.prototype.setAttribute = function (n, v) {
     if (typeof n === "string" && n.toLowerCase() === "src" && setSrc(this, v)) return;
+    if (typeof n === "string" && n.toLowerCase() === "style" && typeof v === "string")
+      v = rewriteCss(v, decPath(new URL(bh())));
     return osa.call(this, n, v);
   };
   ["HTMLImageElement", "HTMLSourceElement", "HTMLMediaElement", "HTMLIFrameElement", "HTMLScriptElement"].forEach(n => {
@@ -251,14 +270,27 @@ function install(win) {
 
   const fixEl = el => {
     if (el.nodeType !== 1) return;
+    const style = el.getAttribute("style");
+    if (style) {
+      const rewritten = rewriteCss(style, decPath(new URL(bh())));
+      if (rewritten !== style) osa.call(el, "style", rewritten);
+    }
     if (/^(IMG|SOURCE|VIDEO|AUDIO)$/.test(el.tagName)) {
       const v = el.getAttribute("src");
       if (v && !/^(blob:|data:)/.test(v)) { const r = filePath(v, bh()); if (r) osa.call(el, "src", asset(r)); }
     }
     el.querySelectorAll && el.querySelectorAll("img[src],source[src],video[src],audio[src]").forEach(fixEl);
   };
-  const mo = new win.MutationObserver(ms => ms.forEach(m => m.addedNodes.forEach(fixEl)));
-  win.__mo = () => mo.observe(doc, { childList: true, subtree: true });
+  const mo = new win.MutationObserver(ms => ms.forEach(m => {
+    if (m.type === "attributes") {
+      const style = m.target.getAttribute("style");
+      if (style) {
+        const rewritten = rewriteCss(style, decPath(new URL(bh())));
+        if (rewritten !== style) osa.call(m.target, "style", rewritten);
+      }
+    } else m.addedNodes.forEach(fixEl);
+  }));
+  win.__mo = () => mo.observe(doc, { childList: true, subtree: true, attributes: true, attributeFilter: ["style"] });
   win.__mo();
 }
 window.__install = install;
