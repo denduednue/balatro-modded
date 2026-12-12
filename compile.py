@@ -23,6 +23,24 @@ b64 = lambda b: base64.b64encode(b).decode()
 norm = lambda p: quote(unquote(p), safe="/?&=!'()*-._~:,")
 norm_at = lambda p: quote(unquote(p), safe="/?&=!'()*-._~:,@")
 
+def rewrite_manager_downloads(path, content):
+    if path != "games/balatromodded/_app/immutable/chunks/Cn8N4q6l.js":
+        return content
+    source = content.decode("utf-8")
+    old = """let e = s[d++].path, t = `https://raw.githubusercontent.com/${encodeURIComponent(n.owner)}/${encodeURIComponent(n.repo)}/${encodeURIComponent(i)}/${e.split(`/`).map(encodeURIComponent).join(`/`)}`, r = await fetch(t);
+            if (!r.ok) throw Error(`Could not download ${e}`);
+            u.file(e, await r.arrayBuffer());"""
+    new = """let entry = s[d++], e = entry.path, t = `https://api.github.com/repos/${encodeURIComponent(n.owner)}/${encodeURIComponent(n.repo)}/git/blobs/${entry.sha}`, r = await fetch(t);
+            if (!r.ok) throw Error(`Could not download ${e} (${r.status})`);
+            let blob = await r.json();
+            if (blob.encoding !== "base64" || typeof blob.content !== "string") throw Error(`Could not decode ${e} from the GitHub API`);
+            let binary = atob(blob.content.replace(/\\s/g, "")), bytes = new Uint8Array(binary.length);
+            for (let j = 0; j < binary.length; j++) bytes[j] = binary.charCodeAt(j);
+            u.file(e, bytes);"""
+    if source.count(old) != 1:
+        raise SystemExit("Could not uniquely locate the mod download code in the manager bundle")
+    return source.replace(old, new, 1).encode("utf-8")
+
 files = {}
 for f in SITE.rglob("*"):
     if not f.is_file() or f.suffix.lower() in SKIP_SUFFIX:
@@ -30,7 +48,8 @@ for f in SITE.rglob("*"):
     rel = f.relative_to(SITE).as_posix()
     if any(part.startswith(".") for part in rel.split("/")):
         continue
-    files["/" + rel] = [mimetypes.guess_type(f.name)[0] or "application/octet-stream", b64(f.read_bytes())]
+    content = rewrite_manager_downloads(rel, f.read_bytes())
+    files["/" + rel] = [mimetypes.guess_type(f.name)[0] or "application/octet-stream", b64(content)]
 
 entries, keys = [], {}
 for m in sorted(API.glob("*.meta.json")):
@@ -142,6 +161,8 @@ function processHtml(path, isTop) {
     } else code = sc.textContent;
     if (isMod) code = rewriteModule(code, p);
     else if (isTop) code = rewriteDyn(rewriteLoc(code), p);
+    const onload = sc.getAttribute("onload");
+    if (onload) code += "\n" + onload.replace(/\bthis\b/g, "document.currentScript");
     const ns = doc.createElement("script");
     if (sc.type) ns.type = sc.type;
     ns.textContent = code.replace(/<\/script/gi, "<\\/script");
@@ -185,6 +206,10 @@ function install(win) {
     const u = (i && i.url) ? i.url : String(i), h = lookup(u, bh());
     if (!h) {
       if (/^(blob:|data:)/i.test(u)) return rf(i, init);
+      let parsed;
+      try { parsed = new URL(u, bh()); } catch (e) {}
+      if (parsed && /^https?:$/.test(parsed.protocol) && parsed.origin !== FAKE && parsed.origin !== REAL)
+        return rf(i, init);
       return Promise.reject(new TypeError("Offline resource unavailable: " + u));
     }
     return Promise.resolve(new win.Response(h.status === 204 ? null : dec(h.b64), { status: h.status, headers: { "Content-Type": h.mime } }));
