@@ -142,6 +142,8 @@ function processHtml(path, isTop) {
     } else code = sc.textContent;
     if (isMod) code = rewriteModule(code, p);
     else if (isTop) code = rewriteDyn(rewriteLoc(code), p);
+    const onload = sc.getAttribute("onload");
+    if (onload) code += "\n" + onload.replace(/\bthis\b/g, "document.currentScript");
     const ns = doc.createElement("script");
     if (sc.type) ns.type = sc.type;
     ns.textContent = code.replace(/<\/script/gi, "<\\/script");
