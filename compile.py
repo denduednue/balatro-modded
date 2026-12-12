@@ -187,6 +187,10 @@ function install(win) {
     const u = (i && i.url) ? i.url : String(i), h = lookup(u, bh());
     if (!h) {
       if (/^(blob:|data:)/i.test(u)) return rf(i, init);
+      let parsed;
+      try { parsed = new URL(u, bh()); } catch (e) {}
+      if (parsed && /^https?:$/.test(parsed.protocol) && parsed.origin !== FAKE && parsed.origin !== REAL)
+        return rf(i, init);
       return Promise.reject(new TypeError("Offline resource unavailable: " + u));
     }
     return Promise.resolve(new win.Response(h.status === 204 ? null : dec(h.b64), { status: h.status, headers: { "Content-Type": h.mime } }));
