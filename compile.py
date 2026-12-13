@@ -39,7 +39,14 @@ def rewrite_manager_downloads(path, content):
             u.file(e, bytes);"""
     if source.count(old) != 1:
         raise SystemExit("Could not uniquely locate the mod download code in the manager bundle")
-    return source.replace(old, new, 1).encode("utf-8")
+    source = source.replace(old, new, 1)
+    # "Launch Vanilla" pointed at /games/balatro/, which is not part of the offline copy. Use the bundled
+    # game with every mod disabled (the runtime's safe-mode flag) instead.
+    van_old = "window.location.assign($() === `vanilla` ? `/games/balatro/index.html` : `/games/balatromodded/play.html`)"
+    van_new = "($() === `vanilla` && sessionStorage.setItem(`balatro-web-safe-mode`, `1`), window.location.assign(`/games/balatromodded/play.html`))"
+    if source.count(van_old) != 1:
+        raise SystemExit("Could not uniquely locate the launch code in the manager bundle")
+    return source.replace(van_old, van_new, 1).encode("utf-8")
 
 files = {}
 for f in SITE.rglob("*"):
@@ -71,6 +78,22 @@ data = json.dumps({"manager": MANAGER, "files": files, "api": {"entries": entrie
 RUNTIME = r"""
 (function () {
 "use strict";
+// document.open() erases window event listeners but keeps window properties. JSZip's setImmediate
+// shim (installed by the manager bundle) listens for window "message" events, so after the manager is
+// replaced by the game page that shim silently never fires again and every JSZip call hangs.
+// MessageChannel ports are not erased by document.open(), so provide a shim that survives it.
+(function () {
+  try {
+    const ch = new MessageChannel(), q = new Map(); let id = 0;
+    ch.port1.onmessage = e => { const f = q.get(e.data); if (f) { q.delete(e.data); f(); } };
+    window.setImmediate = function (fn) {
+      const a = Array.prototype.slice.call(arguments, 1);
+      if (typeof fn !== "function") fn = new Function("" + fn);
+      const h = ++id; q.set(h, () => fn.apply(undefined, a)); ch.port2.postMessage(h); return h;
+    };
+    window.clearImmediate = h => { q.delete(h); };
+  } catch (e) { console.warn("[offline] setImmediate shim failed", e); }
+})();
 const D = JSON.parse(document.getElementById("vfs").textContent);
 const FILES = D.files, AE = D.api.entries, AK = D.api.keys, MANAGER = D.manager;
 const FAKE = "https://truffled.offline", REAL = "https://truffled.lol";
